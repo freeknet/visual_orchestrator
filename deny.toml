@@ -1,0 +1,50 @@
+# cargo-deny: `cargo deny check`. CI runs this on every push.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+yanked = "warn"
+ignore = []
+
+[licenses]
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "0BSD",
+    "Unlicense",
+    "BSL-1.0",
+    "MPL-2.0",
+    # Fonts. egui's bundled faces come in under these.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    # webpki-roots ships the Mozilla CA bundle as data under CDLA-Permissive-2.0
+    # (egui-material3's build script uses ureq); permissive, data only.
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+# Our own crates are unpublished; their licence is ours to state, not cargo-deny's to check.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# The Material 3 widgets come from the maintainer's own fork of
+# egui-material3, which carries fixes (M3 tokens, state layers, AccessKit roles)
+# not yet merged upstream. Cargo.toml pins it to a full commit.
+allow-git = ["https://github.com/freeknet/egui-material3"]

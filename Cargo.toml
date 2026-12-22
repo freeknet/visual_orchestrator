@@ -1,0 +1,91 @@
+[package]
+name = "visual-orchestrator"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "A live map of what Claude Code agents are reading and changing in a codebase."
+authors = ["Lawrence Norton"]
+license = "MIT"
+readme = "README.md"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "7"
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+egui = "0.38"
+# The Material 3 widgets, at the tip of the fork's `freeknet` branch; deny.toml
+# allows the source.
+egui-material3 = { git = "https://github.com/freeknet/egui-material3", rev = "ae1f99f8bdf0cbfc06f9a50c0181ff61cfb7e68f" }
+jiff = "1"
+log = "0.4"
+# Substring search over transcripts, which run to tens of megabytes and are
+# mostly lines nothing here reads.
+memchr = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile = "3"
+
+[lints.rust]
+warnings = "deny"
+dead_code = "deny"
+non_snake_case = "deny"
+non_upper_case_globals = "deny"
+non_camel_case_types = "deny"
+unused_variables = "deny"
+unused_imports = "forbid"
+unused_must_use = "forbid"
+unreachable_patterns = "forbid"
+unreachable_pub = "forbid"
+missing_docs = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+# Unsafe Rust is denied everywhere: nothing here needs it.
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+wildcard_enum_match_arm = "deny"
+match_wildcard_for_single_variants = "deny"
+match_wild_err_arm = "deny"
+rest_pat_in_fully_bound_structs = "deny"
+ignored_unit_patterns = "deny"
+allow_attributes = "deny"
+missing_safety_doc = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# A crash is only as useful as its symbols. `line-tables-only` is enough
+# for function names and file:line in a backtrace or a WinDbg stack, at a
+# small cost in size. `strip = "debuginfo"` would make rustc pass
+# /DEBUG:NONE to the MSVC linker, which writes no PDB at all, so stripping
+# is off. On Windows the symbols live in a separate .pdb that is not loaded
+# at runtime and does not change visual-orchestrator.exe.
+debug = "line-tables-only"
+strip = "none"
+panic = "abort"
+
+# Optimised but quick to rebuild: `cargo run --profile release-fast`.
+[profile.release-fast]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 16
+
+[profile.release-fast.package.visual-orchestrator]
+codegen-units = 256
+
+[profile.dev.package."*"]
+debug = "line-tables-only"
