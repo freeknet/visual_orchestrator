@@ -22,8 +22,9 @@
 //! a worktree lights the same tile as an edit in the main checkout.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, bail};
 
@@ -69,18 +70,66 @@ pub struct Repo {
     folders: HashSet<String>,
 }
 
-/// Runs git in `dir` and returns what it printed.
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(dir).args(args);
+/// A command that opens no console of its own: on Windows a windowed parent
+/// would otherwise flash one per call.
+pub(crate) fn windowless(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows sets a flag"))]
+    let mut command = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        /// Without it a windowed parent flashes a console per call.
+        /// The flag's value in the Windows API.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = command.output().context("git could not be started")?;
+    command
+}
+
+/// The program called `name` on the search path. On Windows that is looked
+/// for as a script too: npm and VS Code install one, which is not found by
+/// its bare name.
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
+    let endings: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd"]
+    } else {
+        &[""]
+    };
+    let search = std::env::var_os("PATH")?;
+    let folders: Vec<PathBuf> = std::env::split_paths(&search).collect();
+    endings
+        .iter()
+        .flat_map(|ending| {
+            folders
+                .iter()
+                .map(move |f| f.join(format!("{name}{ending}")))
+        })
+        // Not `is_file`: Windows Terminal is an alias, which cannot be read.
+        .find(|path| path.symlink_metadata().is_ok_and(|about| !about.is_dir()))
+}
+
+/// Runs git in `dir` and returns what it printed.
+pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    git_with(dir, args, "")
+}
+
+/// The same, with `input` for it to read.
+pub(crate) fn git_with(dir: &Path, args: &[&str], input: &str) -> anyhow::Result<String> {
+    let mut command = windowless("git");
+    command.arg("-C").arg(dir).args(args);
+    // There is no terminal to type a password in: better to fail than wait.
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    command.stdin(if input.is_empty() {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    });
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().context("git could not be started")?;
+    if let Some(mut pipe) = child.stdin.take() {
+        // Dropped at the end of this block, which tells git there is no more.
+        pipe.write_all(input.as_bytes())?;
+    }
+    let output = child.wait_with_output()?;
     if !output.status.success() {
         bail!(
             "git {}: {}",

@@ -33,6 +33,8 @@ struct Shot {
     share: Option<f32>,
     /// A file to select.
     file: Option<&'static str>,
+    /// Whether to open the session on the desk.
+    read: bool,
 }
 
 /// Renders `shot` of `snapshot`.
@@ -54,6 +56,14 @@ fn render(
                     app.look_at(scope.clone());
                 }
                 app.open(shot.page);
+                if shot.read
+                    && let Some(agent) = snapshot.agents.iter().find(|a| match &scope {
+                        Some(Scope::Session(session)) => a.key == *session,
+                        Some(Scope::Live) | None => a.is_session(),
+                    })
+                {
+                    app.read(agent.session.clone());
+                }
                 if let Some(share) = shot.share {
                     app.seek_share(share);
                 }
@@ -77,6 +87,8 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli {
         repo,
         claude_dir: None,
+        claude: None,
+        editor: None,
         once: false,
     };
     let snapshot = Feed::open(cli.source()?)?.poll()?;
@@ -98,8 +110,11 @@ fn main() -> anyhow::Result<()> {
         dark,
         share,
         file,
+        read: name == "desk-thread",
     };
     for shot in [
+        shot("desk-new", Page::Desk, true, None, None),
+        shot("desk-thread", Page::Desk, false, None, None),
         shot("map-dark", Page::Map, true, None, None),
         shot("map-light", Page::Map, false, Some(0.5), None),
         shot("map-file", Page::Map, true, Some(0.7), Some(edited)),

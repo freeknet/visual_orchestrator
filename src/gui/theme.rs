@@ -132,6 +132,32 @@ pub(crate) fn paragraph(
     ui.label(galley);
 }
 
+/// Paints one line of a diff in `rect`, `indent` from its left. Added and
+/// removed lines are tinted by `mark`; the text has to say it too, so that
+/// neither depends on colour.
+pub(crate) fn code(ui: &egui::Ui, rect: Rect, indent: f32, mark: char, text: &str) {
+    let theme = MaterialTheme::of(ui.ctx());
+    let ink = theme.color(ColorRole::OnSurface);
+    let (fill, color) = match mark {
+        '+' => (Some(theme.success().color), ink),
+        '-' => (Some(theme.color(ColorRole::Error)), ink),
+        _ => (None, theme.color(ColorRole::OnSurfaceVariant)),
+    };
+    if let Some(fill) = fill {
+        ui.painter()
+            .rect_filled(rect, 0.0, fill.gamma_multiply(0.18));
+    }
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .text(
+            rect.left_center() + egui::vec2(indent, 0.0),
+            Align2::LEFT_CENTER,
+            text.replace('\t', "    "),
+            egui::FontId::monospace(11.0),
+            color,
+        );
+}
+
 #[cfg(test)]
 mod tests {
     use super::ink_on;

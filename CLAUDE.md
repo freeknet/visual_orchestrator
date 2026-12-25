@@ -1,8 +1,9 @@
 # Visual Orchestrator: working notes for agents
 
 A desktop app in Rust (eframe, with Material 3 widgets from the maintainer's
-`egui-material3` fork) that shows where in a repository Claude Code agents
-are working. [`README.md`](README.md) says what it does and what it cannot
+`egui-material3` fork) that keeps track of Claude Code agents: what each
+needs, what came of it, where in the repository it is working. It also runs
+them. [`README.md`](README.md) says what it does and what it cannot
 know.
 
 ## Commands
@@ -54,15 +55,41 @@ repo                git's file list           -> files, areas, path resolution
 feed                polls both                -> Snapshot, sent to the window
 board, clock        Snapshot + scope + moment -> what is lit, and how brightly
 treemap             repo + rectangle          -> tiles
+digest, desk        what was said -> turns, and which shelf each session is on
 gui                 draws a View of the board; parts report clicks upwards
+crew, wire          the other way: orders -> `claude` processes, and their requests
+worktree            a checkout per agent; merge it or throw it away
+review, forge       a checkout's changes -> comments, a commit, a pull request
+editor              opens files and terminals in the programs people use
 ```
 
-Everything above `gui` is free of egui contexts and is tested as plain data.
+Everything but `gui` is free of egui contexts and is tested as plain data.
+`tests/crew.rs` runs the crew, and the window, against a stand-in for Claude
+Code: itself, started again. That is why it has its own `main`.
 
 ## Things that are deliberate, not oversights
 
-- **It never writes to Claude Code's folder or the repository.** Watching
-  must be safe to leave on.
+- **Watching writes nothing.** Only a button that says so changes the
+  repository, and nothing here writes to Claude Code's folder.
+- **The conversation comes from the transcript, for our own agents too.**
+  `wire` reads only what a transcript cannot say. One account, not two.
+- **An agent's process ends when its work does.** Following up resumes the
+  session, so new and old conversations are continued the same way.
+- **No session is written by two processes.** One open elsewhere can only be
+  copied.
+- **Only branches under `agent/` are merged or removed.** Other worktrees
+  belong to somebody else.
+- **A review says what it does not know.** In a shared checkout only files a
+  transcript shows the session editing are ticked; the rest are listed apart,
+  because committing somebody else's work is worse than an extra click.
+- **Nothing outside is written unseen.** Text for a pull request, an issue
+  taken as a task, and "Ask it to fix that" are put in a box, not sent.
+- **GitHub is asked through `gh`.** The app holds no token.
+- **Queued work is held after a restart.** Opening a window must not set
+  agents going.
+- **"Allow for this session" is not saved.** Permission rules go to the
+  session, never to a settings file. It takes the narrowest of what Claude
+  Code suggests, which for a `mkdir` includes accepting every edit.
 - **It polls instead of watching.** The files are few, and Windows reports a
   growing file late.
 - **Colour means what happened, never who did it.** Agents are letters. Three

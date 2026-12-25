@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
 
-use crate::activity::{Agent, State, Touch};
+use crate::activity::{Agent, State, Talk, Touch};
 use crate::repo::Repo;
 use crate::transcript::Transcript;
 
@@ -62,6 +62,21 @@ pub struct Snapshot {
     pub agents: Vec<Agent>,
     /// Every touch by every agent, oldest first.
     pub touches: Vec<Touch>,
+    /// Other repositories agents have worked in, latest first.
+    pub elsewhere: Vec<Elsewhere>,
+}
+
+/// Another repository agents have worked in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Elsewhere {
+    /// Its root.
+    pub root: PathBuf,
+    /// When an agent last did something there, Unix milliseconds.
+    pub last: i64,
+    /// How many sessions are open there now.
+    pub live: usize,
+    /// How many of those wait for you.
+    pub waiting: usize,
 }
 
 /// A running session's own account of itself.
@@ -71,6 +86,7 @@ struct Sidecar {
     session_id: Option<String>,
     name: Option<String>,
     status: Option<String>,
+    cwd: Option<String>,
 }
 
 /// What Claude Code notes about a subagent.
@@ -101,13 +117,62 @@ pub struct Feed {
     repo_read: Instant,
     tails: BTreeMap<PathBuf, Tail>,
     sidecars: HashMap<String, Sidecar>,
+    /// Other repositories, and when each was last worked in.
+    others: Vec<(PathBuf, i64)>,
+    /// The repository each of Claude Code's project folders belongs to, once
+    /// looked up; `None` for one that is gone.
+    known: HashMap<PathBuf, Option<PathBuf>>,
 }
 
+/// The most other repositories listed.
+const OTHERS: usize = 12;
+
 /// The name Claude Code gives a directory's transcript folder.
-fn slug(path: &str) -> String {
+pub(crate) fn slug(path: &str) -> String {
     path.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+/// The folder the session at `path` has to be resumed from: the one its
+/// transcript is filed under, since an agent can move while it works.
+fn home(path: &Path, folders: &[String]) -> Option<String> {
+    let filed = path.parent()?.file_name()?.to_string_lossy();
+    folders
+        .iter()
+        .find(|folder| slug(folder).eq_ignore_ascii_case(&filed))
+        .or(folders.first())
+        .cloned()
+}
+
+/// The folder the transcript at `path` ran in, from the first entry that
+/// names one.
+fn ran_in(path: &Path) -> Option<String> {
+    /// The working directory is on every entry; the first few suffice.
+    const HEAD: u64 = 256 * 1024;
+    let mut bytes = Vec::new();
+    let file = fs::File::open(path).ok()?;
+    file.take(HEAD).read_to_end(&mut bytes).ok()?;
+    bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .find_map(|entry| Some(entry.get("cwd")?.as_str()?.to_owned()))
+}
+
+/// The root of the main checkout that `folder` belongs to.
+fn main_checkout(folder: &Path) -> Option<PathBuf> {
+    for folder in folder.ancestors() {
+        let git = folder.join(".git");
+        if git.is_dir() {
+            return Some(folder.to_path_buf());
+        }
+        // A worktree has a file there that points into the main one.
+        if let Ok(text) = fs::read_to_string(&git) {
+            let inside = text.strip_prefix("gitdir:")?.trim().replace('\\', "/");
+            return Some(PathBuf::from(inside.split_once("/.git/")?.0));
+        }
+    }
+    None
 }
 
 /// Every `.jsonl` file under `folder`, at any depth.
@@ -139,8 +204,12 @@ fn read_json<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
 /// Now, in Unix milliseconds.
 #[must_use]
 pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
+    unix_ms(SystemTime::now())
+}
+
+/// `time` in Unix milliseconds.
+fn unix_ms(time: SystemTime) -> i64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .unwrap_or_default()
@@ -198,7 +267,15 @@ impl Feed {
             repo_read: Instant::now(),
             tails: BTreeMap::new(),
             sidecars: HashMap::new(),
+            others: Vec::new(),
+            known: HashMap::new(),
         })
+    }
+
+    /// The repository's root.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.repo.root
     }
 
     /// Reads what is new and returns the whole picture.
@@ -213,6 +290,9 @@ impl Feed {
 
     /// Reads what is new; whether anything was.
     fn advance(&mut self) -> anyhow::Result<bool> {
+        if self.others.is_empty() || self.repo_read.elapsed() >= REPO_REFRESH {
+            self.look_elsewhere()?;
+        }
         let mut changed = self.refresh_repo();
         self.discover()?;
         for (path, tail) in &mut self.tails {
@@ -317,21 +397,64 @@ impl Feed {
     /// Whether the transcript at `path` ran inside one of this repository's
     /// checkouts, from the first folder it names.
     fn ran_here(&self, path: &Path) -> bool {
-        /// The working directory is on every entry; the first few suffice.
-        const HEAD: u64 = 256 * 1024;
-        let mut bytes = Vec::new();
-        let read = fs::File::open(path).and_then(|file| file.take(HEAD).read_to_end(&mut bytes));
-        if read.is_err() {
-            return false;
+        ran_in(path).is_some_and(|cwd| self.repo.relative(&cwd, "").is_some())
+    }
+
+    /// Finds the other repositories agents worked in, latest first.
+    fn look_elsewhere(&mut self) -> anyhow::Result<()> {
+        let mut latest: HashMap<PathBuf, i64> = HashMap::new();
+        for entry in fs::read_dir(self.source.claude_dir.join("projects"))? {
+            let folder = entry?.path();
+            let newest = fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+                .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+                .max();
+            let Some((time, transcript)) = newest else {
+                continue;
+            };
+            let root = self
+                .known
+                .entry(folder)
+                .or_insert_with(|| main_checkout(Path::new(&ran_in(&transcript)?)));
+            if let Some(root) = root
+                && self.repo.relative(&root.to_string_lossy(), "").is_none()
+            {
+                let last = latest.entry(root.clone()).or_default();
+                *last = (*last).max(unix_ms(time));
+            }
         }
-        bytes
-            .split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
-            .find_map(|entry| {
-                let cwd = entry.get("cwd")?.as_str()?;
-                Some(self.repo.relative(cwd, "").is_some())
+        self.others = latest.into_iter().collect();
+        self.others
+            .sort_by_key(|(root, last)| (std::cmp::Reverse(*last), root.clone()));
+        self.others.truncate(OTHERS);
+        Ok(())
+    }
+
+    /// The other repositories, with who is there now.
+    fn elsewhere(&self) -> Vec<Elsewhere> {
+        self.others
+            .iter()
+            .map(|(root, last)| {
+                let place = crate::repo::normalise(&root.to_string_lossy(), "").to_lowercase();
+                let there = || {
+                    self.sidecars.values().filter(|sidecar| {
+                        let cwd = sidecar.cwd.as_deref().unwrap_or_default();
+                        let cwd = crate::repo::normalise(cwd, "").to_lowercase();
+                        crate::repo::is_within(&cwd, &place)
+                    })
+                };
+                let waits = |sidecar: &&Sidecar| sidecar.status.as_deref() == Some("waiting");
+                Elsewhere {
+                    root: root.clone(),
+                    last: *last,
+                    live: there().count(),
+                    waiting: there().filter(waits).count(),
+                }
             })
-            .unwrap_or(false)
+            .collect()
     }
 
     /// Reads which sessions are running; whether that changed.
@@ -426,6 +549,14 @@ impl Feed {
                     first: said.first,
                     last: said.last,
                     calls: said.calls,
+                    talk: Talk {
+                        lines: Arc::clone(&said.lines),
+                        plan: said.plan.clone(),
+                        home: home(path, &said.folders),
+                        cwd: said.cwd.clone(),
+                        pull_request: said.pull_request.clone(),
+                        halt: said.halt.clone(),
+                    },
                 }
             })
             .collect();
@@ -456,6 +587,7 @@ impl Feed {
             repo: Arc::clone(&self.repo),
             agents,
             touches,
+            elsewhere: self.elsewhere(),
         }
     }
 }
@@ -577,6 +709,37 @@ mod tests {
         assert_eq!(feed.poll()?.touches.len(), 2, "waits for the rest");
         writeln!(file, "{tail}")?;
         assert_eq!(feed.poll()?.touches.len(), 3, "then reads it");
+        Ok(())
+    }
+
+    #[test]
+    fn other_repositories_are_listed_with_who_is_there() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = dunce(temp.path())?;
+        let (here, there) = (base.join("here"), base.join("there"));
+        repository(&here)?;
+        repository(&there)?;
+        let claude = base.join("claude");
+        fs::create_dir_all(claude.join("sessions"))?;
+        for (root, cwd) in [(&here, &here), (&there, &there.join("crates"))] {
+            let folder = claude.join("projects").join(slug(&root.to_string_lossy()));
+            fs::create_dir_all(&folder)?;
+            let line = json!({"type": "user", "cwd": cwd});
+            fs::write(folder.join("s.jsonl"), format!("{line}\n"))?;
+        }
+        let sidecar = json!({"sessionId": "s", "status": "waiting", "cwd": there});
+        fs::write(claude.join("sessions/1.json"), sidecar.to_string())?;
+        let mut feed = Feed::open(Source {
+            repo: here,
+            claude_dir: claude,
+        })?;
+        let found: Vec<_> = feed
+            .poll()?
+            .elsewhere
+            .into_iter()
+            .map(|other| (other.root, other.live, other.waiting))
+            .collect();
+        assert_eq!(found, [(there, 1, 1)], "the other one, by its root");
         Ok(())
     }
 
