@@ -3,7 +3,7 @@
 // Description:  The command line: which repository, and where Claude Code
 //               keeps its files.
 //
-// Dependencies: clap, dirs, anyhow; crate::feed::Source
+// Dependencies: clap, dirs, anyhow; crate::{crew::Program, feed::Source}
 // ============================================================================
 
 //! The command line.
@@ -13,9 +13,11 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::Parser;
 
+use crate::crew::Program;
+use crate::editor::Editor;
 use crate::feed::Source;
 
-/// See what Claude Code agents are reading and changing in a codebase.
+/// Keep track of Claude Code agents, and run them, from one window.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 pub struct Cli {
@@ -27,12 +29,38 @@ pub struct Cli {
     #[arg(long, env = "CLAUDE_CONFIG_DIR")]
     pub claude_dir: Option<PathBuf>,
 
+    /// The Claude Code program to run agents with, when it is not `claude`
+    /// on the search path.
+    #[arg(long)]
+    pub claude: Option<PathBuf>,
+
+    /// The editor to open files in, by command or path. By default the first
+    /// known one that is installed.
+    #[arg(long)]
+    pub editor: Option<PathBuf>,
+
     /// Print one plain-text summary and exit, without opening a window.
     #[arg(long)]
     pub once: bool,
 }
 
 impl Cli {
+    /// How agents are to be started.
+    #[must_use]
+    pub fn program(&self) -> Program {
+        let mut program = Program::installed(self.claude_dir.clone());
+        if let Some(path) = &self.claude {
+            program.path.clone_from(path);
+        }
+        program
+    }
+
+    /// The editor to open files in, if there is one.
+    #[must_use]
+    pub fn editor(&self) -> Option<Editor> {
+        Editor::find(self.editor.as_deref())
+    }
+
     /// The repository and transcripts these arguments name.
     ///
     /// # Errors

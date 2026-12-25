@@ -101,6 +101,32 @@ pub(crate) fn clock_time(time: i64) -> String {
     local.strftime(form).to_string()
 }
 
+/// How long ago `time` was, as of `now`: near things in minutes, far ones by
+/// their date.
+pub(crate) fn ago(time: i64, now: i64) -> String {
+    /// A day, in milliseconds.
+    const DAY: i64 = 86_400_000;
+    match now - time {
+        ..60_000 => "now".to_owned(),
+        past @ 60_000..DAY => format!("{} ago", duration(past)),
+        _ => jiff::Timestamp::from_millisecond(time).map_or_else(
+            |_| String::new(),
+            |stamp| {
+                let zone = jiff::tz::TimeZone::system();
+                stamp.to_zoned_datetime(zone).strftime("%b %-d").to_string()
+            },
+        ),
+    }
+}
+
+/// `count` things called `thing`.
+pub(crate) fn count(count: usize, thing: &str) -> String {
+    match count {
+        1 => format!("1 {thing}"),
+        _ => format!("{count} {thing}s"),
+    }
+}
+
 /// A length of time in its largest whole unit.
 pub(crate) fn duration(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;

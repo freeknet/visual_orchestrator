@@ -2,7 +2,7 @@
 // Module:       activity
 // Description:  What agents did, as data: agents, and their touches on files.
 //
-// Dependencies: std only
+// Dependencies: std only; crate::plan
 // ============================================================================
 
 //! The vocabulary the rest of the crate shares.
@@ -13,6 +13,8 @@
 //! and an area that was *checked* had its build or tests run.
 
 use std::sync::Arc;
+
+use crate::plan::Plan;
 
 /// What an agent did to a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -117,6 +119,12 @@ impl State {
         }
     }
 
+    /// Whether the agent is doing something right now.
+    #[must_use]
+    pub fn is_working(self) -> bool {
+        self == Self::Working
+    }
+
     /// Whether the agent's process is still there.
     #[must_use]
     pub fn is_live(self) -> bool {
@@ -125,6 +133,62 @@ impl State {
             Self::Ended => false,
         }
     }
+}
+
+/// Whose line in a conversation it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speaker {
+    /// The person: a prompt.
+    You,
+    /// The agent, in words.
+    Agent,
+    /// The agent, asking the person to choose.
+    Question,
+    /// The person's choice.
+    Answer,
+    /// A tool call.
+    Step,
+    /// Something neither said: a background task that ended, an interruption.
+    Note,
+}
+
+/// One line of a conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// When, Unix milliseconds.
+    pub at: i64,
+    /// Whose it is.
+    pub who: Speaker,
+    /// What was said or done.
+    pub text: Arc<str>,
+}
+
+/// An agent's conversation, and what it says about the work.
+#[derive(Clone, Debug, Default)]
+pub struct Talk {
+    /// Every line, oldest first. Shared, so a snapshot costs nothing to copy.
+    pub lines: Arc<Vec<Line>>,
+    /// The agent's own list of steps.
+    pub plan: Plan,
+    /// The folder Claude Code files the session under, which is where it has
+    /// to be resumed from.
+    pub home: Option<String>,
+    /// The folder it last worked in.
+    pub cwd: Option<String>,
+    /// The pull request it opened.
+    pub pull_request: Option<String>,
+    /// What cut its latest turn short, if something did.
+    pub halt: Option<Halt>,
+}
+
+/// Something that ended a turn before the agent was done with it: a usage
+/// limit, an overloaded server, a login that ran out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Halt {
+    /// What Claude Code said about it.
+    pub why: Arc<str>,
+    /// When a usage limit lifts, Unix milliseconds, if that is what it was.
+    pub lifts: Option<i64>,
 }
 
 /// A session, or a subagent of one.
@@ -152,6 +216,8 @@ pub struct Agent {
     pub last: i64,
     /// Tool calls made.
     pub calls: u32,
+    /// What was said.
+    pub talk: Talk,
 }
 
 impl Agent {

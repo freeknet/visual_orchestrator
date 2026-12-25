@@ -381,6 +381,7 @@ pub(crate) mod tests {
             first,
             last: first + 10_000,
             calls: 1,
+            talk: crate::activity::Talk::default(),
         }
     }
 
@@ -415,6 +416,7 @@ pub(crate) mod tests {
                 touch(3_000, "s1", "crates/ui/src/app.rs", Kind::Edit),
                 touch(4_000, "s1", "crates/ui/src/app.rs", Kind::Read),
             ],
+            ..Snapshot::default()
         }
     }
 

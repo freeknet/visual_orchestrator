@@ -1,15 +1,17 @@
 // ============================================================================
 // Module:       visual-orchestrator (library crate root)
-// Description:  A live map of what Claude Code agents are reading and changing
-//               in a codebase.
+// Description:  A desk for Claude Code agents: what each one needs, what came of
+//               it, and where in the codebase it is working.
 //
 // Dependencies: anyhow, clap (command line), log; the modules below
 // ============================================================================
 
-//! A visual companion for Claude Code.
+//! An orchestrator for Claude Code.
 //!
-//! The conversation says what an agent is thinking; this shows where in the
-//! codebase it is working. Data flows one way:
+//! Several agents at once are hard to keep in your head. This sorts their
+//! conversations by what they need from you, tells each in short, shows
+//! where in the codebase it is working, and starts, steers and stops them.
+//! What is known flows one way:
 //!
 //! 1. [`repo`] lists the repository's files and groups them into areas
 //!    (crates, or top-level folders).
@@ -18,25 +20,43 @@
 //!    recovering the files a shell command names.
 //! 3. [`board`] answers the questions the window asks: what is hot at this
 //!    moment, who touched it, how the time was spent.
-//! 4. [`gui`] draws it.
+//! 4. [`digest`] tells a conversation as turns, and [`desk`] puts each on
+//!    the shelf it belongs on.
+//! 5. [`gui`] draws it.
 //!
-//! Everything is read-only. Nothing here writes to the repository, to
-//! Claude Code's files, or to the network.
+//! What is asked for flows the other way: [`crew`] runs agents as `claude`
+//! processes over [`wire`], each in a checkout from [`worktree`] if it is to
+//! have its own. [`review`] is where their work is read and committed,
+//! [`forge`] where it is pushed and proposed on GitHub, and [`editor`] opens
+//! it in the programs you already use.
+//!
+//! Watching is read-only. The repository, or GitHub, changes only when
+//! somebody presses a button that says so, and nothing here writes Claude
+//! Code's own files.
 
 pub mod activity;
 pub mod board;
 pub mod cli;
 pub mod clock;
+pub mod crew;
+pub mod desk;
+pub mod digest;
 mod discarded_check;
+pub mod editor;
 pub mod feed;
+pub mod forge;
 pub mod gui;
 mod header_check;
 pub mod logging;
+pub mod plan;
 pub mod repo;
 pub mod report;
+pub mod review;
 pub mod shell;
 pub mod transcript;
 pub mod treemap;
+pub mod wire;
+pub mod worktree;
 
 /// The product's name, as shown in the window's title bar.
 pub const NAME: &str = "Visual Orchestrator";
@@ -57,5 +77,5 @@ pub fn run(cli: &cli::Cli) -> anyhow::Result<()> {
         let snapshot = feed.poll()?;
         return report::write(&mut std::io::stdout().lock(), &snapshot);
     }
-    gui::run::run(source)
+    gui::run::run(source, cli.program(), cli.editor())
 }

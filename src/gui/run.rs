@@ -2,7 +2,7 @@
 // Module:       gui::run
 // Description:  Opens the window with eframe on wgpu and drives the app.
 //
-// Dependencies: eframe, anyhow; super::app::App, crate::feed
+// Dependencies: eframe, anyhow; super::app::App, crate::{crew, desk, feed}
 // ============================================================================
 
 //! The runtime: the only module that names eframe.
@@ -12,7 +12,10 @@
 //! on a laptop with two GPUs. `WGPU_BACKEND` overrides it.
 
 use super::app::App;
-use crate::feed::{self, Feed, Source};
+use crate::crew::Program;
+use crate::desk;
+use crate::editor::Editor;
+use crate::feed::{Feed, Source};
 
 /// The window's opening size.
 const SIZE: [f32; 2] = [1480.0, 920.0];
@@ -27,6 +30,14 @@ struct Shell {
 }
 
 impl eframe::App for Shell {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.app.tick(ctx);
+    }
+
+    fn on_exit(&mut self) {
+        self.app.leave();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.show(ui);
     }
@@ -52,9 +63,9 @@ fn backends() -> eframe::wgpu::Backends {
 /// # Errors
 ///
 /// When the folder is not a git repository, or no window can be created.
-pub fn run(source: Source) -> anyhow::Result<()> {
+pub fn run(source: Source, program: Program, editor: Option<Editor>) -> anyhow::Result<()> {
     // Before the window, so a wrong folder is an error and not a blank one.
-    let feed = Feed::open(source)?;
+    let feed = Feed::open(source.clone())?;
     let mut wgpu_options = eframe::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
         setup.instance_descriptor.backends = backends();
@@ -73,11 +84,9 @@ pub fn run(source: Source) -> anyhow::Result<()> {
         crate::NAME,
         options,
         Box::new(move |cc| {
-            let ctx = cc.egui_ctx.clone();
-            let snapshots = feed::spawn(feed, move || ctx.request_repaint())?;
-            Ok(Box::new(Shell {
-                app: App::new(&cc.egui_ctx, snapshots),
-            }))
+            let app = App::watching(&cc.egui_ctx, source, feed, program, desk::folder())?;
+            let app = app.with_editor(editor);
+            Ok(Box::new(Shell { app }))
         }),
     )
     .map_err(|error| anyhow::anyhow!("the window could not be opened: {error}"))

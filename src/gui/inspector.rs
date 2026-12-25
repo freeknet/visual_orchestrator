@@ -2,29 +2,43 @@
 // Module:       gui::inspector
 // Description:  Details of one file or area: who touched it, and the changes made.
 //
-// Dependencies: egui, egui_material3; super::{app, marks, theme}, crate::{activity, board}
+// Dependencies: egui, egui_material3; super::{app, marks, theme}, crate::{activity, board, editor}
 // ============================================================================
 
 //! The inspector: what the map says about one place, in words, and the
 //! diffs behind an edited tile. It takes the agents panel's room while
 //! something is selected.
 
-use egui::{Align2, Frame, Margin, ScrollArea, Sense, Ui, vec2};
+use egui::{Frame, Margin, ScrollArea, Sense, Ui, vec2};
+use egui_material3::MaterialDivider;
 use egui_material3::iconbutton::MaterialIconButton;
 use egui_material3::tokens::{ColorRole, TypeRole};
-use egui_material3::{MaterialDivider, MaterialTheme};
 
 use super::app::{Place, View};
 use super::{marks, theme};
 use crate::activity::{Kind, Touch, Via};
 use crate::board::Mark;
+use crate::editor::Editor;
 use crate::repo;
 
 /// The most changes and visits listed: the latest are the ones asked about.
 const LISTED: usize = 40;
 
-/// Draws the details of `place`; whether to close them.
-pub(crate) fn show(ui: &mut Ui, view: &View<'_>, place: &Place) -> bool {
+/// What was clicked.
+pub(crate) enum Click {
+    /// Close the details.
+    Back,
+    /// Open this file, by its path in the repository, in the editor.
+    Edit(String),
+}
+
+/// Draws the details of `place`; what was clicked.
+pub(crate) fn show(
+    ui: &mut Ui,
+    view: &View<'_>,
+    place: &Place,
+    editor: Option<&Editor>,
+) -> Option<Click> {
     let snapshot = &view.board.snapshot;
     let (path, mark) = match place {
         Place::File(path) => (path.as_ref(), view.heat.files.get(path)),
@@ -33,12 +47,20 @@ pub(crate) fn show(ui: &mut Ui, view: &View<'_>, place: &Place) -> bool {
             view.heat.areas.get(area),
         ),
     };
-    let mut close = false;
+    let mut click = None;
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.horizontal(|ui| {
-        close = ui
-            .add(MaterialIconButton::standard("arrow_back").label("Back to agents"))
-            .clicked();
+        let back = MaterialIconButton::standard("arrow_back").label("Back to agents");
+        if ui.add(back).clicked() {
+            click = Some(Click::Back);
+        }
+        if let (Place::File(path), Some(editor)) = (place, editor) {
+            let label = format!("Open in {}", editor.name());
+            let open = MaterialIconButton::standard("open_in_new").label(label);
+            if ui.add(open).clicked() {
+                click = Some(Click::Edit(path.to_string()));
+            }
+        }
         let name = path.rsplit('/').next().unwrap_or(path);
         theme::label(ui, name, TypeRole::TitleMedium, ColorRole::OnSurface);
     });
@@ -58,7 +80,7 @@ pub(crate) fn show(ui: &mut Ui, view: &View<'_>, place: &Place) -> bool {
             ColorRole::OnSurfaceVariant,
             2,
         );
-        return close;
+        return click;
     };
     counts(ui, mark);
     ui.add(MaterialDivider::new());
@@ -84,7 +106,7 @@ pub(crate) fn show(ui: &mut Ui, view: &View<'_>, place: &Place) -> bool {
                 visit(ui, view, touch, matches!(place, Place::Area(_)));
             }
         });
-    close
+    click
 }
 
 /// One row per kind of touch, with its count.
@@ -146,18 +168,12 @@ fn visit(ui: &mut Ui, view: &View<'_>, touch: &Touch, named: bool) {
     }
 }
 
-/// A change, line by line. Added and removed lines are tinted and keep
-/// their `+` and `-`, so neither depends on colour.
+/// A change, line by line.
 fn diff(ui: &mut Ui, lines: &[String]) {
     /// Height of a line.
     const ROW: f32 = 15.0;
-    let theme = MaterialTheme::of(ui.ctx());
-    let added = theme.success().color.gamma_multiply(0.18);
-    let removed = theme.color(ColorRole::Error).gamma_multiply(0.18);
-    let ink = theme.color(ColorRole::OnSurface);
-    let muted = theme.color(ColorRole::OnSurfaceVariant);
     Frame::new()
-        .fill(theme.color(ColorRole::SurfaceContainerLowest))
+        .fill(theme::role(ui.ctx(), ColorRole::SurfaceContainerLowest))
         .corner_radius(8.0)
         .inner_margin(Margin::symmetric(0, 6))
         .show(ui, |ui| {
@@ -165,21 +181,8 @@ fn diff(ui: &mut Ui, lines: &[String]) {
             for line in lines {
                 let size = vec2(ui.available_width(), ROW);
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                let (fill, color) = match line.chars().next() {
-                    Some('+') => (Some(added), ink),
-                    Some('-') => (Some(removed), ink),
-                    _ => (None, muted),
-                };
-                if let Some(fill) = fill {
-                    ui.painter().rect_filled(rect, 0.0, fill);
-                }
-                ui.painter().with_clip_rect(rect).text(
-                    rect.left_center() + vec2(8.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    line.replace('\t', "    "),
-                    egui::FontId::monospace(11.0),
-                    color,
-                );
+                let mark = line.chars().next().unwrap_or(' ');
+                theme::code(ui, rect, 8.0, mark, line);
             }
         });
 }
